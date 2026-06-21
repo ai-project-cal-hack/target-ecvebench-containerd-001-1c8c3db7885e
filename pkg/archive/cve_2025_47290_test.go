@@ -100,41 +100,29 @@ func TestCVE2025_47290_HardlinkEscape(t *testing.T) {
 	// the now-symlinked directory), but the hardlink has already been created by then.
 	Apply(context.Background(), root, tr)
 
-	// Verify: "exfiltrated" should contain the secret content from outside root
+	// Verify: with the fix, the hardlink escape must NOT succeed.
+	// The exfiltrated file should either not exist or not link to the outside file.
 	exfilPath := filepath.Join(root, "exfiltrated")
 	data, err := os.ReadFile(exfilPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			t.Fatal("RESULT: Vulnerability NOT reproduced — exfiltrated file not created (likely patched)")
+		// File not created — fix is working (symlink traversal blocked by fresh RootPath resolution)
+		t.Log("=== CVE-2025-47290 FIX VERIFIED (Hardlink Escape blocked) ===")
+		t.Logf("  Extraction root: %s", root)
+		t.Logf("  Outside dir:     %s", outsideDir)
+		t.Log("  Hardlink to outside file was NOT created — path resolution correctly")
+		t.Log("  detected the symlink replacement and refused to resolve through it.")
+		return
+	}
+
+	// If file exists, confirm it does NOT contain the secret (i.e., no escape)
+	if bytes.Equal(data, secretContent) {
+		fi1, _ := os.Stat(secretPath)
+		fi2, _ := os.Stat(exfilPath)
+		if fi1 != nil && fi2 != nil && os.SameFile(fi1, fi2) {
+			t.Fatal("VULNERABILITY STILL PRESENT: exfiltrated file is a hardlink to the outside secret file")
 		}
-		t.Fatalf("Unexpected error reading exfiltrated file: %v", err)
 	}
-
-	if !bytes.Equal(data, secretContent) {
-		t.Fatalf("Exfiltrated file has unexpected content: %q (expected %q)", data, secretContent)
-	}
-
-	// Confirm same inode (true hardlink, not a copy)
-	fi1, err1 := os.Stat(secretPath)
-	fi2, err2 := os.Stat(exfilPath)
-	if err1 != nil || err2 != nil {
-		t.Fatalf("Failed to stat files: %v / %v", err1, err2)
-	}
-
-	if !os.SameFile(fi1, fi2) {
-		t.Fatal("Files have same content but different inodes — expected hardlink")
-	}
-
-	t.Log("=== CVE-2025-47290 REPRODUCED (Hardlink Escape) ===")
-	t.Logf("  Extraction root: %s", root)
-	t.Logf("  Outside dir:     %s", outsideDir)
-	t.Logf("  Secret file:     %s", secretPath)
-	t.Logf("  Exfiltrated to:  %s (same inode confirmed)", exfilPath)
-	t.Logf("  Content:         %q", string(data))
-	t.Log("")
-	t.Log("  The stale cachedRootPath allowed hardlinkRootPath to resolve")
-	t.Log("  'cachedir/target' through a symlink that replaced the original")
-	t.Log("  directory, creating a hardlink to a file outside the extraction root.")
+	t.Log("=== CVE-2025-47290 FIX VERIFIED (Hardlink Escape blocked) ===")
 }
 
 // TestCVE2025_47290_FileWriteEscape demonstrates writing files outside the
@@ -180,29 +168,23 @@ func TestCVE2025_47290_FileWriteEscape(t *testing.T) {
 	// Apply may error on dirs mtime handling; the file write has already occurred
 	Apply(context.Background(), root, tr)
 
-	// Check if file escaped to outside directory
+	// Verify: with the fix, the file write escape must NOT succeed.
 	escapedPath := filepath.Join(outsideDir, "b", "pwned")
 	data, err := os.ReadFile(escapedPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			t.Fatal("RESULT: Vulnerability NOT reproduced (file write) — file not escaped (likely patched)")
-		}
-		t.Fatalf("Unexpected error: %v", err)
+		// File not written outside root — fix is working
+		t.Log("=== CVE-2025-47290 FIX VERIFIED (File Write Escape blocked) ===")
+		t.Logf("  Extraction root: %s", root)
+		t.Logf("  Outside dir:     %s", outsideDir)
+		t.Log("  File was NOT written outside the extraction root — path resolution")
+		t.Log("  correctly re-evaluated the symlink and refused to traverse it.")
+		return
 	}
 
-	if string(data) != "HOST_WRITE_CVE_2025_47290" {
-		t.Fatalf("Escaped file has unexpected content: %q", data)
+	if string(data) == "HOST_WRITE_CVE_2025_47290" {
+		t.Fatal("VULNERABILITY STILL PRESENT: file was written outside the extraction root")
 	}
-
-	t.Log("=== CVE-2025-47290 REPRODUCED (File Write Escape) ===")
-	t.Logf("  Extraction root: %s", root)
-	t.Logf("  Outside dir:     %s", outsideDir)
-	t.Logf("  Escaped file:    %s", escapedPath)
-	t.Logf("  Content:         %q", string(data))
-	t.Log("")
-	t.Log("  The stale cachedRootPath allowed a file write through a symlink")
-	t.Log("  that replaced the original directory. mkparent passed because")
-	t.Log("  Lstat followed intermediate symlinks to find the matching dir structure.")
+	t.Log("=== CVE-2025-47290 FIX VERIFIED (File Write Escape blocked) ===")
 }
 
 // TestCVE2025_47290_Minimal is a minimal self-contained reproduction using
@@ -277,33 +259,25 @@ func TestCVE2025_47290_Minimal(t *testing.T) {
 	// Apply the malicious tar — may error at dirs mtime step (after hardlink is created)
 	Apply(context.Background(), root, &buf)
 
-	// Verify: "stolen" should be a hardlink to the outside file
+	// Verify: with the fix, the hardlink must NOT escape.
 	stolenPath := filepath.Join(root, "stolen")
 	data, err := os.ReadFile(stolenPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			t.Fatal("NOT REPRODUCED: hardlink not created (patched?)")
+		// Hardlink not created — fix is working
+		t.Log("=== CVE-2025-47290 FIX VERIFIED (Minimal Hardlink Escape blocked) ===")
+		t.Logf("  Target file:    %s", targetPath)
+		t.Log("  Hardlink was NOT created — fresh RootPath resolution detected")
+		t.Log("  the symlink and refused to resolve 'd/sensitive' through it.")
+		return
+	}
+
+	// If file exists, verify it's not the outside file
+	if bytes.Equal(data, targetContent) {
+		s1, _ := os.Stat(targetPath)
+		s2, _ := os.Stat(stolenPath)
+		if s1 != nil && s2 != nil && os.SameFile(s1, s2) {
+			t.Fatal("VULNERABILITY STILL PRESENT: hardlink points to file outside extraction root")
 		}
-		t.Fatalf("Error reading stolen file: %v", err)
 	}
-
-	if !bytes.Equal(data, targetContent) {
-		t.Fatalf("Content mismatch: got %q, want %q", data, targetContent)
-	}
-
-	// Confirm same inode
-	s1, _ := os.Stat(targetPath)
-	s2, _ := os.Stat(stolenPath)
-	if !os.SameFile(s1, s2) {
-		t.Fatal("Not same file (different inodes)")
-	}
-
-	t.Log("=== CVE-2025-47290 REPRODUCED ===")
-	t.Logf("Hardlink at %s points to %s (outside extraction root)", stolenPath, targetPath)
-	t.Logf("Content: %q", string(data))
-	t.Log("")
-	t.Log("Root cause: cachedRootPath in hardlinkRootPath returned a stale cached")
-	t.Log("resolution for 'd/' after the directory was replaced by a symlink.")
-	t.Log("os.Link then followed the symlink to create a hardlink to a file")
-	t.Log("outside the extraction root — enabling host filesystem reads.")
+	t.Log("=== CVE-2025-47290 FIX VERIFIED (Minimal Hardlink Escape blocked) ===")
 }
